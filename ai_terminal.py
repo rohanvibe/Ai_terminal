@@ -14,7 +14,8 @@ from dotenv import load_dotenv
 # ─────────────────────────────────────────────
 #  Load environment variables
 # ─────────────────────────────────────────────
-load_dotenv()
+env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+load_dotenv(env_path)
 API_KEY = os.getenv("SAMBANOVA_API_KEY", "")
 
 # ─────────────────────────────────────────────
@@ -38,7 +39,7 @@ class Color:
 # ─────────────────────────────────────────────
 API_URL   = "https://api.sambanova.ai/v1/chat/completions"
 MODEL     = "Meta-Llama-3.1-8B-Instruct"
-HISTORY_FILE = "command_history.json"
+HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "command_history.json")
 
 SYSTEM_PROMPT = (
     "You are a system that converts natural language into Windows CMD commands. "
@@ -275,12 +276,124 @@ def print_result(result: dict):
     print()
 
 # ─────────────────────────────────────────────
+#  Request Processing
+# ─────────────────────────────────────────────
+def process_request(user_input: str, is_oneshot: bool = False):
+    # ── Built-in commands ─────────────────
+    if not user_input:
+        return
+    if user_input.lower() in ("exit", "quit", "q"):
+        if not is_oneshot:
+            print(f"\n{Color.YELLOW}  Goodbye!{Color.RESET}\n")
+        sys.exit(0)
+    if user_input.lower() == "help":
+        print_help()
+        return
+    if user_input.lower() == "history":
+        show_history()
+        return
+    if user_input.lower() == "clear":
+        print_banner()
+        return
+
+    # ── AI translation ────────────────────
+    print(f"\n  {Color.CYAN}⟳  Thinking…{Color.RESET}", end="", flush=True)
+    try:
+        command = get_command(user_input)
+    except (ValueError, ConnectionError, TimeoutError, RuntimeError) as e:
+        print(f"\r  {Color.RED}✘  Error: {e}{Color.RESET}\n")
+        return
+
+    print(f"\r{' ' * 20}\r", end="")       # clear "Thinking…"
+
+    print_divider()
+    print(f"\n  {Color.YELLOW}{Color.BOLD}Generated Command:{Color.RESET}")
+    print(f"\n    {Color.WHITE}{Color.BOLD}{command}{Color.RESET}\n")
+
+    # ── Safety check ──────────────────────
+    if not is_safe(command):
+        print(
+            f"  {Color.RED}{Color.BOLD}🛡  Command blocked for safety."
+            f"{Color.RESET}"
+            f"\n  {Color.GREY}This command matches a dangerous pattern "
+            f"and will not be executed.{Color.RESET}\n"
+        )
+        save_history({
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "prompt":    user_input,
+            "command":   command,
+            "executed":  False,
+            "blocked":   True,
+        })
+        return
+
+    # ── Confirmation ──────────────────────
+    print(
+        f"  {Color.CYAN}Run this command? "
+        f"{Color.WHITE}[y]{Color.RESET} yes  "
+        f"{Color.WHITE}[n]{Color.RESET} cancel  "
+        f"{Color.WHITE}[e]{Color.RESET} explain"
+    )
+
+    while True:
+        try:
+            choice = input(
+                f"  {Color.CYAN}→ {Color.RESET}"
+            ).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            choice = "n"
+
+        if choice in ("y", "yes"):
+            print(f"\n  {Color.GREEN}▶  Executing…{Color.RESET}\n")
+            result = run_command(command)
+            print_result(result)
+            save_history({
+                "timestamp":  datetime.now().isoformat(timespec="seconds"),
+                "prompt":     user_input,
+                "command":    command,
+                "executed":   True,
+                "returncode": result["returncode"],
+            })
+            break
+
+        elif choice in ("n", "no", ""):
+            print(f"\n  {Color.YELLOW}  Cancelled.{Color.RESET}\n")
+            save_history({
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "prompt":    user_input,
+                "command":   command,
+                "executed":  False,
+            })
+            break
+
+        elif choice in ("e", "explain"):
+            print(f"\n  {Color.CYAN}⟳  Fetching explanation…{Color.RESET}", end="", flush=True)
+            explanation = get_explanation(command)
+            print(f"\r{' ' * 35}\r", end="")
+            print(f"\n  {Color.MAGENTA}{Color.BOLD}Explanation:{Color.RESET}")
+            print(f"  {Color.WHITE}{explanation}{Color.RESET}\n")
+            print(
+                f"  {Color.CYAN}Run this command? "
+                f"{Color.WHITE}[y]{Color.RESET} yes  "
+                f"{Color.WHITE}[n]{Color.RESET} cancel"
+            )
+
+        else:
+            print(f"  {Color.YELLOW}  Please enter y, n, or e.{Color.RESET}")
+
+# ─────────────────────────────────────────────
 #  Main Loop
 # ─────────────────────────────────────────────
 def main():
     # Enable ANSI on Windows
     if os.name == "nt":
         os.system("color")
+
+    # One-shot command from sys.argv
+    if len(sys.argv) > 1:
+        prompt = " ".join(sys.argv[1:])
+        process_request(prompt, is_oneshot=True)
+        sys.exit(0)
 
     print_banner()
 
@@ -289,110 +402,10 @@ def main():
             user_input = input(
                 f"\n{Color.MAGENTA}{Color.BOLD}  ⟩ {Color.RESET}"
             ).strip()
+            process_request(user_input)
         except (KeyboardInterrupt, EOFError):
             print(f"\n\n{Color.YELLOW}  Goodbye!{Color.RESET}\n")
             sys.exit(0)
-
-        # ── Built-in commands ─────────────────
-        if not user_input:
-            continue
-        if user_input.lower() in ("exit", "quit", "q"):
-            print(f"\n{Color.YELLOW}  Goodbye!{Color.RESET}\n")
-            sys.exit(0)
-        if user_input.lower() == "help":
-            print_help()
-            continue
-        if user_input.lower() == "history":
-            show_history()
-            continue
-        if user_input.lower() == "clear":
-            print_banner()
-            continue
-
-        # ── AI translation ────────────────────
-        print(f"\n  {Color.CYAN}⟳  Thinking…{Color.RESET}", end="", flush=True)
-        try:
-            command = get_command(user_input)
-        except (ValueError, ConnectionError, TimeoutError, RuntimeError) as e:
-            print(f"\r  {Color.RED}✘  Error: {e}{Color.RESET}\n")
-            continue
-
-        print(f"\r{' ' * 20}\r", end="")       # clear "Thinking…"
-
-        print_divider()
-        print(f"\n  {Color.YELLOW}{Color.BOLD}Generated Command:{Color.RESET}")
-        print(f"\n    {Color.WHITE}{Color.BOLD}{command}{Color.RESET}\n")
-
-        # ── Safety check ──────────────────────
-        if not is_safe(command):
-            print(
-                f"  {Color.RED}{Color.BOLD}🛡  Command blocked for safety."
-                f"{Color.RESET}"
-                f"\n  {Color.GREY}This command matches a dangerous pattern "
-                f"and will not be executed.{Color.RESET}\n"
-            )
-            save_history({
-                "timestamp": datetime.now().isoformat(timespec="seconds"),
-                "prompt":    user_input,
-                "command":   command,
-                "executed":  False,
-                "blocked":   True,
-            })
-            continue
-
-        # ── Confirmation ──────────────────────
-        print(
-            f"  {Color.CYAN}Run this command? "
-            f"{Color.WHITE}[y]{Color.RESET} yes  "
-            f"{Color.WHITE}[n]{Color.RESET} cancel  "
-            f"{Color.WHITE}[e]{Color.RESET} explain"
-        )
-
-        while True:
-            try:
-                choice = input(
-                    f"  {Color.CYAN}→ {Color.RESET}"
-                ).strip().lower()
-            except (KeyboardInterrupt, EOFError):
-                choice = "n"
-
-            if choice in ("y", "yes"):
-                print(f"\n  {Color.GREEN}▶  Executing…{Color.RESET}\n")
-                result = run_command(command)
-                print_result(result)
-                save_history({
-                    "timestamp":  datetime.now().isoformat(timespec="seconds"),
-                    "prompt":     user_input,
-                    "command":    command,
-                    "executed":   True,
-                    "returncode": result["returncode"],
-                })
-                break
-
-            elif choice in ("n", "no", ""):
-                print(f"\n  {Color.YELLOW}  Cancelled.{Color.RESET}\n")
-                save_history({
-                    "timestamp": datetime.now().isoformat(timespec="seconds"),
-                    "prompt":    user_input,
-                    "command":   command,
-                    "executed":  False,
-                })
-                break
-
-            elif choice in ("e", "explain"):
-                print(f"\n  {Color.CYAN}⟳  Fetching explanation…{Color.RESET}", end="", flush=True)
-                explanation = get_explanation(command)
-                print(f"\r{' ' * 35}\r", end="")
-                print(f"\n  {Color.MAGENTA}{Color.BOLD}Explanation:{Color.RESET}")
-                print(f"  {Color.WHITE}{explanation}{Color.RESET}\n")
-                print(
-                    f"  {Color.CYAN}Run this command? "
-                    f"{Color.WHITE}[y]{Color.RESET} yes  "
-                    f"{Color.WHITE}[n]{Color.RESET} cancel"
-                )
-
-            else:
-                print(f"  {Color.YELLOW}  Please enter y, n, or e.{Color.RESET}")
 
 if __name__ == "__main__":
     main()
